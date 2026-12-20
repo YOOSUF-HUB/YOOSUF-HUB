@@ -1,8 +1,6 @@
-name: Refresh stats card
+name: Render README cards
 
 on:
-  schedule:
-    - cron: "17 2 * * *"   # daily, 02:17 UTC
   workflow_dispatch:        # "Run workflow" button in the Actions tab
   push:
     branches: [main]
@@ -26,12 +24,8 @@ jobs:
           python-version: "3.12"
 
       - name: Render SVG cards
-        env:
-          # Optional: add a STATS_TOKEN secret (classic PAT, read:user) to include private contributions.
-          GITHUB_TOKEN: ${{ secrets.STATS_TOKEN || secrets.GITHUB_TOKEN }}
-        run: |
-          python tools/build_assets.py
-          python tools/build_stats.py
+        # tools/build_stats.py still works but is not run: the README no longer shows a stats card.
+        run: python tools/build_assets.py
 
       - name: Commit if changed
         run: |

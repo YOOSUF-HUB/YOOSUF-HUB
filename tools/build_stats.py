@@ -1,4 +1,4 @@
-"""Fetch live GitHub stats and render assets/{dark,light}/stats.svg in the README card style.
+"""Fetch live GitHub stats and render assets/{dark,light,mobile}/stats.svg in the README card style.
 
 Run locally:  GITHUB_TOKEN=$(gh auth token) python3 tools/build_stats.py
 In CI the workflow passes GITHUB_TOKEN (or the optional STATS_TOKEN secret).
@@ -9,13 +9,16 @@ import sys
 import urllib.request
 from datetime import datetime, timezone
 
-from build_assets import (C, CAP, OUT, PAD, THEMES, W, card, hline, label, measure, rect, svg, t,
-                          use_theme, vline)
+from build_assets import (C, M, MP, PAD, THEMES, W, adaptive, card, hline, measure, rect, svg, t, use_theme,
+                          vline, write)
 
 USER = os.environ.get("STATS_USER", "YOOSUF-HUB")
 # Notebook bytes are mostly saved outputs, and markup inflates web repos; leave them out of the bar.
 EXCLUDE_LANGS = {"Jupyter Notebook", "HTML", "CSS", "SCSS"}
 TOP_LANGS = 6
+# Third-party tooling checked into a repo, not authored code: API Sentinel carries 1.3 MB of scripts
+# under .claude/skills and 275 bytes of its own JavaScript.
+VENDORED = {("API-Sentinel-AI-", "JavaScript")}
 
 QUERY = """
 query($login: String!) {
@@ -28,6 +31,7 @@ query($login: String!) {
     repositories(ownerAffiliations: OWNER, isFork: false, privacy: PUBLIC, first: 100) {
       totalCount
       nodes {
+        name
         stargazerCount
         languages(first: 10, orderBy: {field: SIZE, direction: DESC}) {
           edges { size node { name } }
@@ -59,7 +63,7 @@ def summarise(u):
     for node in repos["nodes"]:
         for e in node["languages"]["edges"]:
             name = e["node"]["name"]
-            if name not in EXCLUDE_LANGS:
+            if name not in EXCLUDE_LANGS and (node["name"], name) not in VENDORED:
                 langs[name] = langs.get(name, 0) + e["size"]
     total = sum(langs.values()) or 1
     ranked = sorted(langs.items(), key=lambda kv: -kv[1])
@@ -79,50 +83,47 @@ def summarise(u):
     }
 
 
-def shades():
-    """Grey ramp for the language bar, brightest first, in the active theme."""
+def ramp():
+    """Greys for the language bar, strongest first, in the active theme."""
     dark = C["text"] == "#FFFFFF"
-    return (["#FFFFFF", "#C8C8C8", "#9A9A9A", "#737373", "#555555", "#3D3D3D", "#2A2A2A"] if dark else
-            ["#0A0A0A", "#3A3A3A", "#5E5E5E", "#808080", "#A3A3A3", "#C4C4C4", "#DEDEDE"])
+    return (["#FFFFFF", "#BDBDBD", "#8F8F8F", "#6B6B6B", "#505050", "#3C3C3C", "#2E2E2E"] if dark else
+            ["#0A0A0A", "#4A4A4A", "#757575", "#989898", "#B4B4B4", "#CACACA", "#DCDCDC"])
 
 
-def render(s, updated):
-    H = 284
-    ramp = shades()
-    b = [card(W, H)]
-    b.append(f'<circle class="pu" cx="{PAD + 3}" cy="34.5" r="3" fill="{C["text"]}"/>')
-    b.append(label(PAD + 14, 38, "GitHub stats · live", "soft"))
-    b.append(label(W - PAD, 38, f"Updated {updated}", "sec", anchor="end"))
-    b.append(hline(56, 1, W - 1))
-    cw = W / 4
+def render(s, updated, mobile=False):
+    w, pad, cols = (M, MP, 2) if mobile else (W, PAD, 4)
+    cw, rh, b = w / cols, 112, []
     for i, (name, value, sub) in enumerate(s["numbers"]):
-        x = i * cw
-        if i:
-            b.append(vline(round(x), 57, 164))
-        b.append(label(x + PAD, 82, f"{i + 1:02d}  {name}", "sec", weight=500))
-        b.append(t(x + PAD - 2, 128, f"{value:,}", 38, "text", 300, ls=-.02))
-        b.append(t(x + PAD, 148, sub, 11, "ter"))
-    b.append(hline(164, 1, W - 1))
-    b.append(label(PAD, 194, "Languages", "soft"))
-    b.append(t(W - PAD, 194, "by code size, public repos", 11, "ter", anchor="end"))
-    x, bw = float(PAD), W - 2 * PAD
-    b.append(rect(PAD, 210, bw, 8, "track", rx=2))
+        x, y = (i % cols) * cw, (i // cols) * rh
+        if i % cols:
+            b.append(vline(round(x), y + 1, y + rh))
+        b.append(t(x + pad - 2, y + 56, f"{value:,}", 40, "text", 400, ls=-.03))
+        b.append(t(x + pad, y + 82, name, 14.5, "soft", 500))
+        if i % cols == cols - 1:
+            b.append(hline(y + rh, 1, w - 1))
+    y = rh * (len(s["numbers"]) // cols)
+    x, bw, greys = float(pad), w - 2 * pad, ramp()
     for i, (name, share) in enumerate(s["langs"]):
-        w = bw * share
-        b.append(f'<rect x="{x:.1f}" y="210" width="{max(w - 2, 1):.1f}" height="8" rx="1.5" fill="{ramp[min(i, 6)]}"/>')
-        x += w
-    lx = PAD
+        b.append(f'<rect x="{x:.1f}" y="{y + 28}" width="{max(bw * share - 2, 1):.1f}" height="10" rx="2" '
+                 f'fill="{greys[min(i, 6)]}"/>')
+        x += bw * share
+    lx, ly = pad, y + 66
     for i, (name, share) in enumerate(s["langs"]):
-        pct = f"{share * 100:.1f}%"
-        b.append(rect(lx, 242, 8, 8, ramp[min(i, 6)], "strong" if i == 6 or name == "other" else None, 2))
-        b.append(t(lx + 14, 250, name, 11.5, "soft" if i == 0 else "sec", 500 if i == 0 else 400))
-        nx = lx + 14 + measure(name, 11.5, 500 if i == 0 else 400) + 6
-        b.append(t(nx, 250, pct, 11.5, "ter", mono=False))
-        lx = nx + measure(pct, 11.5) + 22
+        pct = f"{share * 100:.0f}%" if share >= .01 else "<1%"
+        need = 16 + measure(name + " ", 13.5, 500) + measure(pct, 13.5)
+        if lx > pad and lx + need > w - pad:
+            lx, ly = pad, ly + 25
+        b.append(rect(lx, ly - 9, 9, 9, greys[min(i, 6)], "strong", 2))
+        b.append(t(lx + 16, ly, name, 13.5, "soft", 500))
+        b.append(t(lx + need, ly, pct, 13.5, "ter", anchor="end"))
+        lx += need + 24
+    ly += 32
+    b.append(t(pad, ly, f"Contributions and commits: past year. Updated {updated}.", 12.5, "ter"))
     title = ("GitHub stats for " + USER + ": " +
              ", ".join(f"{v:,} {l.lower()} ({sub})" for l, v, sub in s["numbers"]) +
-             ". Top languages: " + ", ".join(f"{n} {p*100:.0f}%" for n, p in s["langs"]))
-    return svg(W, H, title, "".join(b))
+             ". Public code by language: " + ", ".join(f"{n} {p*100:.0f}%" for n, p in s["langs"]))
+    H = ly + 24
+    return svg(w, H, title, card(w, H) + "".join(b))
 
 
 def main():
@@ -133,8 +134,8 @@ def main():
     updated = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     for theme in THEMES:
         use_theme(theme)
-        (OUT / theme).mkdir(parents=True, exist_ok=True)
-        (OUT / theme / "stats.svg").write_text(render(stats, updated))
+        write(theme, "stats.svg", render(stats, updated))
+    write("mobile", "stats.svg", adaptive(lambda: render(stats, updated, True)))
     print("wrote stats.svg:", stats)
 
 
